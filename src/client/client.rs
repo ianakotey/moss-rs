@@ -5,7 +5,6 @@ use std::{
     io::{self, BufReader, Read, Write},
     net::{TcpStream, ToSocketAddrs},
     path::Path,
-    process::exit,
 };
 
 use extend::ext;
@@ -173,9 +172,14 @@ impl<S: ToSocketAddrs> MossClient<S> {
             ._read_string_512()
             .whatever_context("Unable to receive server's header response")?;
 
+        if header_response.trim().is_empty() {
+            whatever!("Moss returned no response after receiving the submission headers");
+        }
         if !header_response.trim().eq_ignore_ascii_case("yes") {
-            println!("Unsupported language: {}", self.config.language());
-            exit(1);
+            whatever!(
+                "Moss rejected the submission. The language ({}) may be unsupported or the daily submission limit may have been reached.",
+                self.config.language()
+            );
         }
 
         Ok(())
@@ -243,5 +247,34 @@ impl bool {
         } else {
             "0"
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::{Shutdown, TcpListener};
+
+    fn send_headers_with_reply(reply: &[u8]) -> Result<(), Whatever> {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let client = MossClient::new(listener.local_addr().unwrap(), "test").unwrap();
+        let (mut server, _) = listener.accept().unwrap();
+        server.write_all(reply).unwrap();
+        server.shutdown(Shutdown::Write).unwrap();
+        client._send_headers()
+    }
+
+    #[test]
+    fn rejection_reports_possible_causes_to_the_caller() {
+        let error = send_headers_with_reply(b"no\n").unwrap_err().to_string();
+        assert!(error.contains("unsupported"));
+        assert!(error.contains("daily submission limit"));
+    }
+
+    #[test]
+    fn distinguish_an_empty_reply_from_an_acknowledgement() {
+        let error = send_headers_with_reply(b"").unwrap_err().to_string();
+        assert!(error.contains("no response"));
+        send_headers_with_reply(b" YES\r\n").unwrap();
     }
 }
